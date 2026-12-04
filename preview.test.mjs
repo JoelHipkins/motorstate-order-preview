@@ -76,7 +76,7 @@ test('chooses the lowest quoted approved shipping service and verifies its invoi
     async shippingEstimate() {
       return { Errors: [], ShippingMethodRates: [
         { ShippingMethodCode: 'TEST-BULK', Rate: 2 },
-        { ShippingMethodCode: 'TEST-FAST', Rate: 20 },
+        { ShippingMethodCode: 'TEST-FAST', Rate: 8, DropShipmentFees: 6 },
         { ShippingMethodCode: 'TEST-GROUND', Rate: 10 },
       ] };
     },
@@ -89,6 +89,25 @@ test('chooses the lowest quoted approved shipping service and verifies its invoi
   assert.equal(result.status, 'preview');
   assert.equal(result.shippingMethod, 'TEST-GROUND');
   assert.equal(result.quotedCents, 49_000);
+});
+
+test('accepts the live Motor State shape when false and zero fields are omitted', async () => {
+  const api = { ...supplier(), async inquire({ ShippingMethodCode, Lines }) {
+    return { IsDropShipment: true, ShippingMethodCode, InvoiceAmount: 439.151607,
+      ShippingRate: 19.94, DropShipmentFees: 1.75, HeaderErrors: [], Warnings: [],
+      Lines: Lines.map(({ PartNumber, QuantityShip }) => ({ PartNumber, QuantityShip, QuantityAvailable: 12 })) };
+  } };
+  const result = await previewOrder(shop, order, api, settings);
+  assert.equal(result.status, 'preview');
+  assert.equal(result.quotedCents, 43915);
+  assert.equal(result.shippingCents, 1994);
+  assert.equal(result.dropShipmentFeeCents, 175);
+  const missingErrors = { ...api, async inquire(request) {
+    const quote = await api.inquire(request);
+    delete quote.HeaderErrors;
+    return quote;
+  } };
+  assert.equal((await previewOrder(shop, order, missingErrors, settings)).status, 'review');
 });
 
 test('routes cancellations, mixed carts, and mismatched supplier quotes to review', async t => {

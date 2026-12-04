@@ -10,7 +10,7 @@ The `render.yaml` Blueprint assumes this directory is the root of the private de
 
 Leave `MOTOR_STATE_PREVIEW_SHIPPING` and `MOTOR_STATE_PREVIEW_CARD_LAST4` unset until the shipping service and saved card are confirmed. Without both, the preview can check stock and merchandise cost. With both set, it can run a supplier `OrderInquiry` for a complete estimate. Configure these values in the service environment. The preview supports USD orders shipped to complete US addresses and places mixed-supplier, unavailable, or already partially fulfilled orders in review.
 
-If the client approves several services, set `MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING` to their comma-separated Motor State codes instead of setting a fixed `MOTOR_STATE_PREVIEW_SHIPPING`. The preview selects the lowest supplier-reported shipping rate among those codes, then checks the invoice estimate for that service. Confirm the supplier's real response and fee treatment before relying on this in production.
+If the client approves several services, set `MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING` to their comma-separated Motor State codes instead of setting a fixed `MOTOR_STATE_PREVIEW_SHIPPING`. The preview selects the lowest quoted shipping rate plus drop shipment fee among those codes, then checks the invoice estimate for that service. The invoice is still an estimate, and some fees can be excluded.
 
 Use `node index.mjs list` with `PREVIEW_DB_PATH` set to inspect the latest results locally. The queue stores the Shopify order ID and preview result rather than the webhook body or shipping address. Receiving the same order again leaves the stored preview in place.
 

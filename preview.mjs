@@ -72,24 +72,35 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
   if (!shippingMethod) {
     const estimate = await supplier.shippingEstimate(request);
     const options = Array.isArray(estimate?.ShippingMethodRates) ? estimate.ShippingMethodRates : [];
-    const eligible = options.filter(rate => allowedMethods.includes(rate?.ShippingMethodCode) && cents(rate.Rate) !== null);
+    const eligible = options.flatMap(rate => {
+      const shipping = cents(rate?.Rate);
+      const dropFee = cents(rate?.DropShipmentFees ?? 0);
+      return allowedMethods.includes(rate?.ShippingMethodCode) && shipping !== null && dropFee !== null
+        ? [{ code: rate.ShippingMethodCode, total: shipping + dropFee }] : [];
+    });
     if (!Array.isArray(estimate?.Errors) || estimate.Errors.length || !eligible.length) {
       return { ...preview, status: 'review', reason: 'Supplier returned no confirmed estimate for an approved shipping service' };
     }
-    eligible.sort((a, b) => a.Rate - b.Rate || a.ShippingMethodCode.localeCompare(b.ShippingMethodCode));
-    shippingMethod = eligible[0].ShippingMethodCode;
+    eligible.sort((a, b) => a.total - b.total || a.code.localeCompare(b.code));
+    shippingMethod = eligible[0].code;
   }
   const quote = await supplier.inquire({ ...request, ShippingMethodCode: shippingMethod });
   const total = cents(quote?.InvoiceAmount);
-  const result = { ...preview, shippingMethod, quotedCents: total };
+  const result = { ...preview, shippingMethod, quotedCents: total,
+    shippingCents: cents(quote?.ShippingRate), dropShipmentFeeCents: cents(quote?.DropShipmentFees) };
   const quotedLines = Array.isArray(quote?.Lines) ? quote.Lines : [];
   const checked = quotedLines.length === lines.length && lines.every(({ sku, quantity }) => {
     const matches = quotedLines.filter(line => skuKey(line.PartNumber) === sku);
     const line = matches[0];
-    return matches.length === 1 && line.QuantityShip === quantity && line.QuantityBackOrder === 0 &&
+    // Motor State omits QuantityBackOrder when it is zero.
+    return matches.length === 1 && line.QuantityShip === quantity &&
+      (line.QuantityBackOrder === undefined || line.QuantityBackOrder === 0) &&
       Number.isInteger(line.QuantityAvailable) && line.QuantityAvailable >= quantity && !line.Errors?.length;
   });
-  if (quote?.HasErrors !== false || quote.Held || quote.Warnings?.length || quote.HeaderErrors?.length ||
+  // A valid live inquiry can omit HasErrors; it still returns explicit empty error and warning lists.
+  const clear = quote?.HasErrors === false || (quote?.HasErrors === undefined &&
+    Array.isArray(quote?.HeaderErrors) && Array.isArray(quote?.Warnings));
+  if (!clear || quote.Held || quote.Warnings?.length || quote.HeaderErrors?.length ||
       quote.IsDropShipment !== true || quote.ShippingMethodCode !== shippingMethod || !checked || total === null ||
       (total === 0 && merchandiseCents > 0)) {
     return { ...result, status: 'review', reason: 'Supplier inquiry did not confirm the complete requested shipment and total' };
