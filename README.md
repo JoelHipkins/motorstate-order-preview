@@ -8,9 +8,9 @@ Run local verification with Node.js 24: `node --test motorstate-order-preview/pr
 
 The `render.yaml` Blueprint assumes this directory is the root of the private deployment repository. It provisions one paid web service and a 1 GB disk, with SQLite stored under `/var/data`. Dashboard secret values are supplied at deployment. Run the single-order preview before subscribing to live paid-order events. Deploying the Blueprint creates billable resources.
 
-Leave `MOTOR_STATE_PREVIEW_SHIPPING` and `MOTOR_STATE_PREVIEW_CARD_LAST4` unset until the shipping service and saved card are confirmed. Without both, the preview can check stock and merchandise cost. With both set, it can run a supplier `OrderInquiry` for a complete estimate. Configure these values in the service environment. The preview supports USD orders shipped to complete US addresses and places mixed-supplier, unavailable, or already partially fulfilled orders in review.
+With `MOTOR_STATE_PREVIEW_AUTO_SHIPPING=true`, the preview checks Motor State's account options and requests rates for the Shopify shipping address. It selects the lowest quoted parcel rate including the drop-ship fee, then verifies the invoice estimate for that service. Pickup and truck freight require manual review. The preview uses the sole saved Motor State credit card if exactly one is available. If several cards are available, set `MOTOR_STATE_PREVIEW_CARD_LAST4` in Render to select the approved card. Shopify's checkout shipping rates are managed in Shopify.
 
-If the client approves several services, set `MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING` to their comma-separated Motor State codes instead of setting a fixed `MOTOR_STATE_PREVIEW_SHIPPING`. The preview selects the lowest quoted shipping rate plus drop shipment fee among those codes, then checks the invoice estimate for that service. The invoice is still an estimate, and some fees can be excluded.
+The preview supports USD orders shipped to complete US addresses. It sends unavailable items, mixed-supplier orders, and partially fulfilled orders to review. The supplier request always specifies zero backorder quantity. For manual configuration, leave automatic shipping off and set `MOTOR_STATE_PREVIEW_CARD_LAST4` with either `MOTOR_STATE_PREVIEW_SHIPPING` for a fixed service or `MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING` for a comma-separated list. The supplier invoice response is an estimate and can exclude some fees.
 
 Use `node index.mjs list` with `PREVIEW_DB_PATH` set to inspect the latest results locally. The queue stores the Shopify order ID and preview result rather than the webhook body or shipping address. Receiving the same order again leaves the stored preview in place.
 
@@ -18,7 +18,7 @@ Use `node index.mjs list` with `PREVIEW_DB_PATH` set to inspect the latest resul
 
 `node index.mjs tracking gid://shopify/Order/123` reads matched supplier orders, then reads carton details for shipped records and previews Shopify fulfillment inputs. It skips tracking numbers already on the Shopify order and uses the exact shipped quantities. It requires read access to the relevant fulfillment orders. It leaves ambiguous SKU mappings, incomplete carton records, or quantities exceeding the Shopify remainder for review. This command expects the supplier PO lookup to find the matching `QA` order reference. Confirm the real carton format, tracking carrier/link, and Shopify fulfillment permissions during the pilot before enabling fulfillment writes and customer notifications.
 
-The web service has no purchase or fulfillment write endpoint. A preview within $500 reflects the supplier estimate. Before connecting live webhooks, test Shopify permissions, Motor State access, and the inquiry response with an approved test order. Purchases require supplier confirmation of a hard all-in cap.
+The paid-order webhook queues previews. A preview within $500 reflects the supplier estimate. Before allowing purchases, confirm with Motor State whether it can enforce a $500 maximum on the final charge, including shipping, taxes, and additional fees. The documented purchase request has no maximum-total field.
 
 ### Controlled shipment pilot
 

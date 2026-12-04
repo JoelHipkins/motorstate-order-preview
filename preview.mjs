@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 const MAX_CENTS = 50_000;
+const MANUAL_SHIPPING_METHODS = new Set(['P-UP', 'TKPP']);
 const skuKey = sku => String(sku ?? '').trim().toUpperCase();
 
 function cents(value) {
@@ -56,8 +57,25 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
     lines.push({ sku, quantity, available: product.Quantity, unitCostCents: cost });
   }
   const preview = { ...reference, lines, merchandiseCents };
-  const allowedMethods = settings.shippingMethods ?? [];
-  if ((!settings.shippingMethod && !allowedMethods.length) || !/^\d{4}$/.test(settings.cardLast4 ?? '')) {
+  let allowedMethods = settings.shippingMethods ?? [];
+  let shippingMethod = settings.shippingMethod;
+  let cardLast4 = settings.cardLast4;
+  if (settings.autoShipping) {
+    const account = await supplier.orderOptions(address.countryCodeV2);
+    const check = reason => ({ ...preview, status: 'review', reason });
+    if (!Array.isArray(account?.ShippingMethods) || !Array.isArray(account?.PaymentMethods)) {
+      return check('Motor State did not return the account shipping and payment options');
+    }
+    allowedMethods = account.ShippingMethods.map(method => method?.Code)
+      .filter(code => typeof code === 'string' && code && !MANUAL_SHIPPING_METHODS.has(code));
+    shippingMethod = undefined;
+    const cards = account.PaymentMethods.filter(method =>
+      method?.Code === 'CREDITCARD' && /^\d{4}$/.test(method.CreditCardLast4 ?? ''));
+    const selectedCards = cardLast4 ? cards.filter(card => card.CreditCardLast4 === cardLast4) : cards;
+    if (selectedCards.length !== 1) return check('Motor State did not return exactly one matching saved credit card');
+    cardLast4 = selectedCards[0].CreditCardLast4;
+  }
+  if ((!shippingMethod && !allowedMethods.length) || !/^\d{4}$/.test(cardLast4 ?? '')) {
     return { ...preview, status: 'review', reason: 'An approved shipping service and saved card are needed for a full supplier inquiry' };
   }
   const request = {
@@ -65,13 +83,12 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
     // Use a fresh ID for each quote. Keep the stable order reference separate for reconciliation.
     RequestId: randomUUID(),
     PaymentMethodCode: 'CREDITCARD',
-    CreditCardLast4: settings.cardLast4,
+    CreditCardLast4: cardLast4,
     Lines: lines.map(({ sku, quantity }, i) => ({ LineNumber: i + 1, PartNumber: sku, QuantityShip: quantity, QuantityBackOrder: 0 })),
     DropShipAddress: { Name: address.name, Line1: address.address1, City: address.city, State: address.provinceCode,
       PostalCode: address.zip, Country: 'US', ...(address.address2?.trim() && { Line2: address.address2 }),
       ...(address.phone?.trim() && { Phone: address.phone }) },
   };
-  let shippingMethod = settings.shippingMethod;
   if (!shippingMethod) {
     const estimate = await supplier.shippingEstimate(request);
     const options = Array.isArray(estimate?.ShippingMethodRates) ? estimate.ShippingMethodRates : [];

@@ -16,6 +16,8 @@ services:
         value: '24.21.0'
       - key: PREVIEW_DB_PATH
         value: /var/data/order-preview.sqlite
+      - key: MOTOR_STATE_PREVIEW_AUTO_SHIPPING
+        value: 'true'
       - key: SHOPIFY_SHOP
         sync: false
       - key: SHOPIFY_CLIENT_ID

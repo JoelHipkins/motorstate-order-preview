@@ -91,6 +91,43 @@ test('chooses the lowest quoted approved shipping service and verifies its invoi
   assert.equal(result.quotedCents, 49_000);
 });
 
+test('quotes the cheapest eligible home-delivery method with the sole saved card', async () => {
+  const card = { Code: 'CREDITCARD', CreditCardLast4: '0000' };
+  const account = {
+    ShippingMethods: ['P-UP', 'TKPP', 'TEST-GROUND', 'TEST-FAST'].map(Code => ({ Code })),
+    PaymentMethods: [card, { Code: 'ONACCOUNT' }],
+  };
+  const api = {
+    ...supplier(490),
+    async orderOptions(country) {
+      assert.equal(country, 'US');
+      return account;
+    },
+    async shippingEstimate(request) {
+      assert.equal(request.PaymentMethodCode, 'CREDITCARD');
+      assert.equal(request.CreditCardLast4, '0000');
+      assert.equal(request.Lines[0].QuantityBackOrder, 0);
+      return { Errors: [], ShippingMethodRates: [
+        { ShippingMethodCode: 'P-UP', Rate: 0 },
+        { ShippingMethodCode: 'TKPP', Rate: 2 },
+        { ShippingMethodCode: 'UNAVAILABLE', Rate: 4 },
+        { ShippingMethodCode: 'TEST-FAST', Rate: 8, DropShipmentFees: 5 },
+        { ShippingMethodCode: 'TEST-GROUND', Rate: 10, DropShipmentFees: 1.75 },
+      ] };
+    },
+  };
+  const result = await previewOrder(shop, order, api, { autoShipping: true });
+  assert.equal(result.status, 'preview');
+  assert.equal(result.shippingMethod, 'TEST-GROUND');
+  assert.equal(result.quotedCents, 49_000);
+  assert.ok(!JSON.stringify(result).includes('CreditCardLast4'));
+
+  account.PaymentMethods.push({ ...card, CreditCardLast4: '0001' });
+  const ambiguous = await previewOrder(shop, order, api, { autoShipping: true });
+  assert.equal(ambiguous.status, 'review');
+  assert.match(ambiguous.reason, /exactly one matching saved credit card/);
+});
+
 test('accepts the live Motor State shape when false and zero fields are omitted', async () => {
   let requestId;
   const api = { ...supplier(), async inquire({ ShippingMethodCode, Lines, RequestId, DropShipAddress }) {

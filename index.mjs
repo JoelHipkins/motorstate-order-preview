@@ -11,6 +11,7 @@ const {
   MOTOR_STATE_API_KEY: key, MOTOR_STATE_PREVIEW_SHIPPING: shippingMethod,
   MOTOR_STATE_PREVIEW_CARD_LAST4: cardLast4, PREVIEW_DB_PATH: path, PORT = 3000,
   MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING: allowedShipping = '',
+  MOTOR_STATE_PREVIEW_AUTO_SHIPPING: autoShipping,
   SHOPIFY_TRACKING_WRITE_ENABLED: trackingWriteEnabled,
 } = process.env;
 
@@ -49,7 +50,10 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
   }
   const getToken = token ? async () => token : shopifyTokenProvider(shop, { clientId, secret });
   const dependencies = clients(shop, getToken, key);
-  const settings = { shippingMethod, cardLast4, shippingMethods: allowedShipping.split(',').map(code => code.trim()).filter(Boolean) };
+  const settings = {
+    shippingMethod, cardLast4, autoShipping: autoShipping === 'true',
+    shippingMethods: allowedShipping.split(',').map(code => code.trim()).filter(Boolean),
+  };
   if (command === 'catalog-audit') {
     console.log(JSON.stringify(await auditCatalog(dependencies.catalogPage, process.argv[3]), null, 2));
   } else if (['preview', 'reconcile', 'tracking', 'apply-tracking'].includes(command)) {
@@ -60,7 +64,7 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
     if (command === 'preview') {
       const [flag, ...extra] = process.argv.slice(4);
       if (extra.length || (flag && flag !== '--allow-test')) throw new Error('Invalid preview arguments');
-      const previewSettings = flag === '--allow-test' ? { allowTestOrder: true } : settings;
+      const previewSettings = { ...settings, allowTestOrder: flag === '--allow-test' };
       result = await previewOrder(shop, await readOrder(id), supplier, previewSettings);
     }
     if (command === 'reconcile') result = await reconcileSupplierOrder(shop, id, supplier);

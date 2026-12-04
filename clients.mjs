@@ -114,6 +114,10 @@ export function clients(shop, getShopifyToken, motorStateKey) {
       return result.fulfillmentCreate;
     },
     supplier: {
+      orderOptions(countryCode) {
+        const query = new URLSearchParams({ shipToCountryCode: countryCode });
+        return json(`https://api.motorstate.com/api/OrderOptions?${query}`, { headers: motorHeaders });
+      },
       async products(skus) {
         const products = new Map();
         for (let i = 0; i < skus.length; i += 15) {
