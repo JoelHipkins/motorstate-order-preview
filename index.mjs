@@ -111,7 +111,7 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
       ? 'Automatic Motor State purchasing enabled'
       : 'Automatic Motor State purchasing enabled for the first eligible order');
     const { server, processNext } = createPreviewService({ db, shop, secret, ...dependencies, settings, submitPurchase: submit });
-    const pollTracking = trackingWatcher({ shop, store: trackingWatchStore(db), journal: trackingJournal(db),
+    const pollTracking = trackingWatcher({ shop, store: trackingWatchStore(db, { trackPurchases: true }), journal: trackingJournal(db),
       writeEnabled: trackingWriteEnabled === 'true', ...dependencies });
     server.listen(Number(PORT), '0.0.0.0');
     setInterval(() => processNext().catch(() => console.error('Could not persist preview result')), 2000);

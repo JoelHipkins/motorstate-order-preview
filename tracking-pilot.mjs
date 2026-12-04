@@ -29,8 +29,8 @@ export function trackingJournal(db) {
 export async function applyPilotTracking({ shop, id, trackingNumber, carrier, notifyCustomer = false, writeEnabled = false,
   readFulfillmentOrder, supplier, createFulfillment, journal }) {
   if (writeEnabled !== true) throw new Error('Tracking writes are disabled');
-  if (!/^[A-Za-z0-9-]{6,64}$/.test(trackingNumber ?? '') || !pilotCarriers.has(carrier)) {
-    throw new Error('Pass one supplier tracking number and its verified carrier (FedEx, UPS, or USPS)');
+  if (!/^[A-Za-z0-9-]{6,64}$/.test(trackingNumber ?? '') || (carrier !== undefined && !pilotCarriers.has(carrier))) {
+    throw new Error('Pass one supplier tracking number and, if needed, its verified carrier (FedEx, UPS, or USPS)');
   }
   const trackingKey = trackingNumber.toUpperCase();
   const previous = journal.find(shop, id, trackingKey);
@@ -40,11 +40,13 @@ export async function applyPilotTracking({ shop, id, trackingNumber, carrier, no
   const preview = await previewTracking(shop, id, readFulfillmentOrder, supplier);
   const shipment = preview.shipments?.find(item => item.trackingInfo.number.toUpperCase() === trackingKey);
   if (!shipment) return { status: 'review', reason: preview.reason ?? 'Tracking number is not a new, confirmed shipment on this order' };
+  const company = carrier ?? shipment.trackingInfo.company;
+  if (!pilotCarriers.has(company)) return { status: 'review', reason: 'Verify the carrier for this Motor State shipment' };
   if (!journal.claim(shop, id, trackingKey)) return { status: 'review', reason: 'A fulfillment attempt for this order exists. Check Shopify before continuing.' };
 
   let reply;
   try {
-    reply = await createFulfillment({ ...shipment, trackingInfo: { ...shipment.trackingInfo, company: carrier },
+    reply = await createFulfillment({ ...shipment, trackingInfo: { ...shipment.trackingInfo, company },
       notifyCustomer: notifyCustomer === true });
   } catch {
     journal.finish(shop, id, trackingKey, 'review');

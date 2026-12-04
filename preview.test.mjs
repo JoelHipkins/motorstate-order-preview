@@ -616,3 +616,102 @@ test('scheduled tracking only checks enrolled orders, previews by default, and s
     db.close();
   }
 });
+
+test('a simulated purchase enrolls once and requests a shipping email for each new partial shipment', async () => {
+  const db = openQueue(':memory:');
+  try {
+    const purchases = purchaseJournal(db);
+    const store = trackingWatchStore(db, { trackPurchases: true });
+    const journal = trackingJournal(db);
+    const quarterHour = 15 * 60 * 1000;
+    const secondOrder = 'gid://shopify/Order/102';
+    const pendingReview = 'gid://shopify/Order/103';
+    assert.ok(purchases.claim(shop, pendingReview, 'pending', false));
+    purchases.finish(shop, pendingReview, 'review');
+
+    const fixture = supplier(490);
+    const recorded = [];
+    let visiblePackages = 0;
+    const api = {
+      ...fixture,
+      async validateOrder(request) {
+        return { PurchaseOrderNumber: request.PurchaseOrderNumber, IsDropShipment: true, HeaderErrors: [], Warnings: [],
+          Lines: request.Lines.map(item => ({ ...item, QuantityAvailable: 2 })) };
+      },
+      async submitOrder(request) {
+        return { ...request, IsDropShipment: true, OrderNumber: '200-0' };
+      },
+      async findOrders(po) {
+        if (po === 'QA102') return [{
+          Found: true, OrderNumber: '201-0',
+          Order: { PurchaseOrderNumber: po, StatusCode: 3, ShippingMethodCode: 'PGND' },
+        }];
+        assert.equal(po, 'QA101');
+        return [
+          { Found: true, OrderNumber: '200-0',
+            Order: { PurchaseOrderNumber: po, ...(visiblePackages > 0 && { StatusCode: 3 }), ShippingMethodCode: 'PUPG' } },
+          { Found: true, OrderNumber: '200-1',
+            Order: { PurchaseOrderNumber: po, StatusCode: visiblePackages > 1 ? 3 : 2, ShippingMethodCode: 'PFXG' } },
+        ];
+      },
+      async cartons(number) {
+        return [{ CartonId: number, TrackingId: `TRACK-${number}`, PartNumber: 'TEST-100', Quantity: 1 }];
+      },
+    };
+    const args = { shop, store, journal, supplier: api,
+      async readFulfillmentOrder(orderId) {
+        const packages = orderId === id ? recorded : [];
+        return { displayFulfillmentStatus: packages.length === 2 ? 'FULFILLED' : 'UNFULFILLED',
+          fulfillmentsCount: { count: packages.length, precision: 'EXACT' }, fulfillments: packages,
+          fulfillmentOrders: { pageInfo: { hasNextPage: false }, nodes: [{
+            id: 'gid://shopify/FulfillmentOrder/1', supportedActions: [{ action: 'CREATE_FULFILLMENT' }],
+            lineItems: { pageInfo: { hasNextPage: false }, nodes: [
+              { id: 'gid://shopify/FulfillmentOrderLineItem/2', remainingQuantity: 2 - packages.length, lineItem: line },
+            ] },
+          }] } };
+      },
+      async createFulfillment(payload) {
+        assert.equal(payload.notifyCustomer, true);
+        assert.deepEqual(payload.lineItemsByFulfillmentOrder[0].fulfillmentOrderLineItems,
+          [{ id: 'gid://shopify/FulfillmentOrderLineItem/2', quantity: 1 }]);
+        assert.equal(payload.trackingInfo.company, ['UPS', 'FedEx'][recorded.length]);
+        const fulfillment = { id: `gid://shopify/Fulfillment/${recorded.length + 1}`, status: 'SUCCESS',
+          trackingInfo: [{ ...payload.trackingInfo, url: 'https://example.test/simulated-tracking' }] };
+        recorded.push(fulfillment);
+        return { userErrors: [], fulfillment };
+      },
+    };
+    const preview = trackingWatcher(args);
+    assert.equal(await preview(0), false);
+    const purchase = await submitPurchase({ shop, id, settings, journal: purchases,
+      readOrder: async () => ({ ...order, test: false }),
+      supplier: { ...api, findOrders: async () => [{ Found: false }] } });
+    assert.equal(purchase.status, 'submitted');
+    assert.equal(await preview(0), true);
+    assert.equal(JSON.parse(store.list()[0].last_result).status, 'no_new_tracking');
+    visiblePackages = 1;
+    assert.equal(await preview(quarterHour), true);
+    assert.equal(JSON.parse(store.list()[0].last_result).status, 'preview');
+    assert.equal(recorded.length, 0);
+    const write = trackingWatcher({ ...args, writeEnabled: true });
+    assert.equal(await write(2 * quarterHour), true);
+    assert.equal(recorded.length, 1);
+    visiblePackages = 2;
+    assert.equal(await write(3 * quarterHour), true);
+    assert.equal(recorded.length, 2);
+    assert.equal(await write(4 * quarterHour), true);
+    assert.deepEqual(store.list().map(entry => [entry.order_id, entry.state]), [[id, 'complete']]);
+    assert.equal(journal.list().length, 2);
+
+    assert.ok(purchases.claim(shop, secondOrder, 'another', false));
+    purchases.finish(shop, secondOrder, 'submitted', '201-0');
+    assert.equal(await write(4 * quarterHour), true);
+    const review = store.list().find(entry => entry.order_id === secondOrder);
+    assert.equal(review.state, 'review');
+    assert.match(JSON.parse(review.last_result).reason, /Verify the carrier/);
+    assert.equal(recorded.length, 2);
+    assert.equal(store.add(shop, secondOrder, 'UPS', true), true);
+  } finally {
+    db.close();
+  }
+});
