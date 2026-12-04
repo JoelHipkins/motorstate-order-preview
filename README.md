@@ -1,0 +1,35 @@
+# Motor State order preview
+
+Run local verification with Node.js 24: `node --test motorstate-order-preview/preview.test.mjs` from the workspace root. Tests use synthetic data and a temporary SQLite file.
+
+`node index.mjs` starts the preview service from this directory. Configure `SHOPIFY_SHOP` (the store's myshopify.com domain), `SHOPIFY_CLIENT_ID`, `SHOPIFY_APP_SECRET`, `MOTOR_STATE_API_KEY`, and `PREVIEW_DB_PATH` (an absolute SQLite file path). Install the app in the same Shopify organization as the store for client credentials authentication. It needs `read_orders`, `read_products`, and access to the required protected shipping address fields. For a one-off diagnostic, an existing `SHOPIFY_ADMIN_TOKEN` can replace the client ID. The app secret is still used to verify webhooks.
+
+`PORT` defaults to 3000. The public endpoint is `POST /webhooks/orders-paid` and expects Shopify-signed `orders/paid` deliveries. `GET /health` checks whether the service is responding. A local `node index.mjs preview gid://shopify/Order/123` runs a single preview without starting a listener or subscribing to webhooks. Use an approved test order for this check.
+
+The `render.yaml` Blueprint assumes this directory is the root of the private deployment repository. It provisions one paid web service and a 1 GB disk, with SQLite stored under `/var/data`. Dashboard secret values are supplied at deployment. Run the single-order preview before subscribing to live paid-order events. Deploying the Blueprint creates billable resources.
+
+Leave `MOTOR_STATE_PREVIEW_SHIPPING` and `MOTOR_STATE_PREVIEW_CARD_LAST4` unset until the shipping service and saved card are confirmed. Without both, the preview can check stock and merchandise cost. With both set, it can run a supplier `OrderInquiry` for a complete estimate. Configure these values in the service environment. The preview supports USD orders shipped to complete US addresses and places mixed-supplier, unavailable, or already partially fulfilled orders in review.
+
+If the client approves several services, set `MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING` to their comma-separated Motor State codes instead of setting a fixed `MOTOR_STATE_PREVIEW_SHIPPING`. The preview selects the lowest supplier-reported shipping rate among those codes, then checks the invoice estimate for that service. Confirm the supplier's real response and fee treatment before relying on this in production.
+
+Use `node index.mjs list` with `PREVIEW_DB_PATH` set to inspect the latest results locally. The queue stores the Shopify order ID and preview result rather than the webhook body or shipping address. Receiving the same order again leaves the stored preview in place.
+
+`node index.mjs reconcile gid://shopify/Order/123` looks up the supplier PO (`QA123` in this example) without placing an order. `not_found` only means the purchase order was not visible in that lookup. After a timeout, do not treat it as proof that an order failed. Confirm the result before retrying a purchase.
+
+`node index.mjs tracking gid://shopify/Order/123` reads matched supplier orders, then reads carton details for shipped records and previews Shopify fulfillment inputs. It skips tracking numbers already on the Shopify order and uses the exact shipped quantities. It requires read access to the relevant fulfillment orders. It leaves ambiguous SKU mappings, incomplete carton records, or quantities exceeding the Shopify remainder for review. This command expects the supplier PO lookup to find the matching `QA` order reference. Confirm the real carton format, tracking carrier/link, and Shopify fulfillment permissions during the pilot before enabling fulfillment writes and customer notifications.
+
+The web service has no purchase or fulfillment write endpoint. A preview within $500 reflects the supplier estimate. Before connecting live webhooks, test Shopify permissions, Motor State access, and the inquiry response with an approved test order. Purchases require supplier confirmation of a hard all-in cap.
+
+### Controlled shipment pilot
+
+The pilot records one explicitly chosen shipment through Shopify's `fulfillmentCreate` mutation. Use a test order with an approved shipment, the applicable Shopify fulfillment write scope, and a persistent `PREVIEW_DB_PATH`. Repeat the read-only `tracking` command first and verify the carrier against the supplier's shipment details. The write command requires `SHOPIFY_TRACKING_WRITE_ENABLED=true` in its process environment. Keep this variable unset in the Render web service.
+
+`node index.mjs apply-tracking gid://shopify/Order/123 TRACKINGNUMBER UPS` creates the fulfillment for the matched shipped items. For a test order with an inbox you control, add `--notify-customer` to exercise Shopify's shipping email. The default leaves customer notification off. The pilot accepts a verified FedEx, UPS, or USPS carrier name so Shopify can generate a tracking link.
+
+`node index.mjs tracking-attempts` lists records from the tracking journal. A pending or review record blocks further writes for that order. A timeout can occur after Shopify records the shipment. Inspect the order and journal before any retry or manual change.
+
+After verifying that a supplier PO matches a Shopify order and confirming the carrier, register it with `node index.mjs watch-tracking gid://shopify/Order/123 UPS`. Add `--notify-customer` only for orders approved for automatic Shopify emails. The running service polls each enrolled order at most once every 15 minutes. `node index.mjs tracking-watches` shows the latest result. Fulfillment writes stay off with the supplied Blueprint. After a live pilot is verified, enabling `SHOPIFY_TRACKING_WRITE_ENABLED=true` on the service allows it to record one confirmed shipment per poll for enrolled orders. Watches stop when Shopify reports the order fulfilled or cancelled, or when the result requires review. Supplier orders will need to be enrolled explicitly until automatic purchasing is integrated.
+
+### Full catalog audit
+
+`node index.mjs catalog-audit 2026-11-25T04:46:00Z` reads the last sync timestamp and eligibility result from each active or draft Motor State product and reports problems by handle. Replace the example cutoff with the start of the window you're auditing. The command needs Shopify product read access and does not call Motor State. Compare the distinct product count with your expected catalog size. A matching status and timestamp verify the recorded eligibility check. Verify individual inventory and pricing writes with the Shopify Flow run results.

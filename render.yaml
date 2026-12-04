@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: motorstate-order-preview
+    runtime: node
+    plan: 0.5c-512mb
+    buildCommand: node --test preview.test.mjs
+    startCommand: node index.mjs
+    autoDeployTrigger: 'off'
+    healthCheckPath: /health
+    disk:
+      name: order-preview-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: '24.21.0'
+      - key: PREVIEW_DB_PATH
+        value: /var/data/order-preview.sqlite
+      - key: SHOPIFY_SHOP
+        sync: false
+      - key: SHOPIFY_CLIENT_ID
+        sync: false
+      - key: SHOPIFY_APP_SECRET
+        sync: false
+      - key: MOTOR_STATE_API_KEY
+        sync: false

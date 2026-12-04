@@ -1,0 +1,106 @@
+import { createHash } from 'node:crypto';
+
+const MAX_CENTS = 50_000;
+const skuKey = sku => String(sku ?? '').trim().toUpperCase();
+
+function cents(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.round(value * 100) : null;
+}
+
+export async function previewOrder(shop, order, supplier, settings = {}) {
+  const reference = orderReference(shop, order?.id);
+  const review = reason => ({ ...reference, status: 'review', reason });
+  if (order.test === true && settings.allowTestOrder !== true) {
+    return { ...reference, status: 'skipped', reason: 'Shopify test order' };
+  }
+  if (order.cancelledAt || order.displayFinancialStatus !== 'PAID' || order.currencyCode !== 'USD') {
+    return review('Order must be paid, open, and in USD');
+  }
+  if (order.closed || order.displayFulfillmentStatus !== 'UNFULFILLED' || order.lineItems.pageInfo.hasNextPage) {
+    return review('Order is closed, already being fulfilled, or has more lines than the preview supports');
+  }
+  const requested = new Map();
+  let otherLines = 0;
+  for (const line of order.lineItems.nodes) {
+    if (line.currentQuantity === 0) continue;
+    if (!line.product?.handle?.startsWith('motorstate-')) {
+      otherLines++;
+      continue;
+    }
+    const sku = skuKey(line.sku);
+    if (!sku || !Number.isSafeInteger(line.currentQuantity) || line.currentQuantity < 1 || !line.requiresShipping) {
+      return review('Motor State line has an invalid SKU, quantity, or shipping requirement');
+    }
+    requested.set(sku, (requested.get(sku) ?? 0) + line.currentQuantity);
+  }
+  if (!requested.size) return { ...reference, status: 'skipped', reason: 'No Motor State items' };
+  if (otherLines) return review('Mixed-supplier order requires review');
+  const address = order.shippingAddress;
+  if (address?.countryCodeV2 !== 'US' || ![address.name, address.address1, address.city, address.provinceCode, address.zip].every(v => v?.trim())) {
+    return review('A complete US shipping address is required for this preview');
+  }
+
+  const products = await supplier.products([...requested.keys()]);
+  const lines = [];
+  let merchandiseCents = 0;
+  for (const [sku, quantity] of requested) {
+    const row = products.get(sku);
+    const product = row?.Found === true ? row.Product : null;
+    if (!product || skuKey(product.PartNumber) !== sku) return review(`Supplier did not confirm SKU ${sku}`);
+    if (!Number.isInteger(product.Quantity) || product.Quantity < quantity) return review(`Insufficient supplier stock for ${sku}`);
+    if (product.CanDropShip !== true) return review(`Supplier did not confirm drop shipping for ${sku}`);
+    const cost = cents(product.CustomerPrice);
+    if (cost === null) return review(`Supplier cost is missing for ${sku}`);
+    merchandiseCents += cost * quantity;
+    lines.push({ sku, quantity, available: product.Quantity, unitCostCents: cost });
+  }
+  const preview = { ...reference, lines, merchandiseCents };
+  const allowedMethods = settings.shippingMethods ?? [];
+  if ((!settings.shippingMethod && !allowedMethods.length) || !/^\d{4}$/.test(settings.cardLast4 ?? '')) {
+    return { ...preview, status: 'review', reason: 'An approved shipping service and saved card are needed for a full supplier inquiry' };
+  }
+  const request = {
+    PurchaseOrderNumber: reference.purchaseOrderNumber,
+    RequestId: reference.requestId,
+    PaymentMethodCode: 'CREDITCARD',
+    CreditCardLast4: settings.cardLast4,
+    Lines: lines.map(({ sku, quantity }, i) => ({ LineNumber: i + 1, PartNumber: sku, QuantityShip: quantity, QuantityBackOrder: 0 })),
+    DropShipAddress: { Name: address.name, Line1: address.address1, Line2: address.address2, City: address.city, State: address.provinceCode, PostalCode: address.zip, Country: 'US', Phone: address.phone },
+  };
+  let shippingMethod = settings.shippingMethod;
+  if (!shippingMethod) {
+    const estimate = await supplier.shippingEstimate(request);
+    const options = Array.isArray(estimate?.ShippingMethodRates) ? estimate.ShippingMethodRates : [];
+    const eligible = options.filter(rate => allowedMethods.includes(rate?.ShippingMethodCode) && cents(rate.Rate) !== null);
+    if (!Array.isArray(estimate?.Errors) || estimate.Errors.length || !eligible.length) {
+      return { ...preview, status: 'review', reason: 'Supplier returned no confirmed estimate for an approved shipping service' };
+    }
+    eligible.sort((a, b) => a.Rate - b.Rate || a.ShippingMethodCode.localeCompare(b.ShippingMethodCode));
+    shippingMethod = eligible[0].ShippingMethodCode;
+  }
+  const quote = await supplier.inquire({ ...request, ShippingMethodCode: shippingMethod });
+  const total = cents(quote?.InvoiceAmount);
+  const result = { ...preview, shippingMethod, quotedCents: total };
+  const quotedLines = Array.isArray(quote?.Lines) ? quote.Lines : [];
+  const checked = quotedLines.length === lines.length && lines.every(({ sku, quantity }) => {
+    const matches = quotedLines.filter(line => skuKey(line.PartNumber) === sku);
+    const line = matches[0];
+    return matches.length === 1 && line.QuantityShip === quantity && line.QuantityBackOrder === 0 &&
+      Number.isInteger(line.QuantityAvailable) && line.QuantityAvailable >= quantity && !line.Errors?.length;
+  });
+  if (quote?.HasErrors !== false || quote.Held || quote.Warnings?.length || quote.HeaderErrors?.length ||
+      quote.IsDropShipment !== true || quote.ShippingMethodCode !== shippingMethod || !checked || total === null ||
+      (total === 0 && merchandiseCents > 0)) {
+    return { ...result, status: 'review', reason: 'Supplier inquiry did not confirm the complete requested shipment and total' };
+  }
+  return quote.InvoiceAmount > MAX_CENTS / 100
+    ? { ...result, status: 'review', reason: 'Supplier estimate exceeds $500' }
+    : { ...result, status: 'preview', reason: 'Estimate is within $500. Final charge was not verified.' };
+}
+
+export function orderReference(shop, id) {
+  const orderNumber = /^gid:\/\/shopify\/Order\/(\d+)$/.exec(id)?.[1];
+  if (!orderNumber) throw new Error('Shopify order ID is missing or invalid');
+  return { requestId: createHash('sha256').update(`${shop}:${id}`).digest('hex'), purchaseOrderNumber: `QA${orderNumber}` };
+}
