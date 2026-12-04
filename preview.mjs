@@ -9,6 +9,12 @@ function cents(value) {
     ? Math.round(value * 100) : null;
 }
 
+function beforeTaxCents(invoice) {
+  const total = invoice?.InvoiceAmount;
+  const tax = invoice?.SalesTaxAmount ?? 0;
+  return cents(total) !== null && cents(tax) !== null ? cents(total - tax) : null;
+}
+
 function confirmsRequestedLines(supplierLines, lines) {
   if (!Array.isArray(supplierLines) || supplierLines.length !== lines.length) return false;
   return lines.every(({ sku, quantity }) => {
@@ -22,6 +28,11 @@ function confirmsRequestedLines(supplierLines, lines) {
 }
 
 export async function previewOrder(shop, order, supplier, settings = {}) {
+  const { purchase: _purchase, ...result } = await prepareOrder(shop, order, supplier, settings);
+  return result;
+}
+
+export async function prepareOrder(shop, order, supplier, settings = {}) {
   const reference = orderReference(shop, order?.id);
   const review = reason => ({ ...reference, status: 'review', reason });
   if (order.test === true && settings.allowTestOrder !== true) {
@@ -119,20 +130,21 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
   const purchase = { ...request, ShippingMethodCode: shippingMethod };
   const quote = await supplier.inquire({ ...purchase, RequestId: randomUUID() });
   const total = cents(quote?.InvoiceAmount);
-  const result = { ...preview, shippingMethod, quotedCents: total,
+  const preTax = beforeTaxCents(quote);
+  const result = { ...preview, shippingMethod, quotedCents: total, quotedBeforeTaxCents: preTax,
     shippingCents: cents(quote?.ShippingRate), dropShipmentFeeCents: cents(quote?.DropShipmentFees) };
   // A valid live inquiry can omit HasErrors; it still returns explicit empty error and warning lists.
   const clear = quote?.HasErrors === false || (quote?.HasErrors === undefined &&
     Array.isArray(quote?.HeaderErrors) && Array.isArray(quote?.Warnings));
   if (!clear || quote.Held || quote.Warnings?.length || quote.HeaderErrors?.length ||
       quote.IsDropShipment !== true || quote.ShippingMethodCode !== shippingMethod ||
-      !confirmsRequestedLines(quote.Lines, lines) || total === null ||
-      (total === 0 && merchandiseCents > 0)) {
+      !confirmsRequestedLines(quote.Lines, lines) || preTax === null ||
+      (preTax === 0 && merchandiseCents > 0)) {
     return { ...result, status: 'review', reason: 'Supplier inquiry did not confirm the complete requested shipment and total' };
   }
-  if (quote.InvoiceAmount > MAX_CENTS / 100) return { ...result, status: 'review', reason: 'Supplier estimate exceeds $500' };
+  if (preTax > MAX_CENTS) return { ...result, status: 'review', reason: 'Supplier estimate exceeds $500 before tax' };
   if (settings.validatePurchase !== true) {
-    return { ...result, status: 'preview', reason: 'Estimate is within $500. Final charge was not verified.' };
+    return { ...result, status: 'preview', reason: 'Supplier estimate is within $500 before tax.' };
   }
   const validation = await supplier.validateOrder({ ...purchase, RequestId: randomUUID() });
   const headerErrors = validation?.HeaderErrors;
@@ -142,10 +154,12 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
     (validation.HasErrors === undefined || validation.HasErrors === false) && !validation.Held &&
     !validation.OrderNumber && validation.PurchaseOrderNumber === purchase.PurchaseOrderNumber &&
     validation.IsDropShipment === true && confirmsRequestedLines(validation.Lines, lines);
-  if (!validationClear || validation.InvoiceAmount > MAX_CENTS / 100) {
+  const validationTotal = beforeTaxCents(validation);
+  if (!validationClear || (validation.InvoiceAmount !== undefined &&
+      (validationTotal === null || validationTotal > MAX_CENTS))) {
     return { ...result, status: 'review', reason: 'Motor State validation came back with an issue or an unconfirmed response' };
   }
-  return { ...result, status: 'validated', reason: 'Motor State validated the order request. Final charge was not verified.' };
+  return { ...result, purchase, status: 'validated', reason: 'Motor State validated the order request. Final charge was not verified.' };
 }
 
 export function orderReference(shop, id) {

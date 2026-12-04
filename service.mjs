@@ -13,9 +13,9 @@ export function openQueue(path) {
   return db;
 }
 
-export function createPreviewService({ db, shop, secret, readOrder, supplier, settings }) {
-  const insert = db.prepare('INSERT OR IGNORE INTO previews (shop, order_id) VALUES (?, ?)');
-  const next = db.prepare("SELECT order_id FROM previews WHERE shop = ? AND state = 'pending' ORDER BY rowid LIMIT 1");
+export function createPreviewService({ db, shop, secret, readOrder, supplier, settings, submitPurchase }) {
+  const insert = db.prepare('INSERT OR IGNORE INTO previews (shop, order_id, state) VALUES (?, ?, ?)');
+  const next = db.prepare("SELECT order_id, state FROM previews WHERE shop = ? AND state IN ('pending', 'purchase_pending') ORDER BY rowid LIMIT 1");
   const finish = db.prepare('UPDATE previews SET state = ?, result = ? WHERE shop = ? AND order_id = ?');
   let processing = false;
   async function processNext() {
@@ -26,9 +26,11 @@ export function createPreviewService({ db, shop, secret, readOrder, supplier, se
     try {
       let result;
       try {
-        result = await previewOrder(shop, await readOrder(job.order_id), supplier, settings);
+        result = job.state === 'purchase_pending' && submitPurchase
+          ? await submitPurchase(job.order_id)
+          : await previewOrder(shop, await readOrder(job.order_id), supplier, settings);
       } catch {
-        result = { status: 'review', reason: 'Preview failed while reading or validating API data' };
+        result = { status: 'review', reason: 'Order processing failed. Check the supplier PO before retrying.' };
       }
       finish.run(result.status, JSON.stringify(result), shop, job.order_id);
       return true;
@@ -57,7 +59,7 @@ export function createPreviewService({ db, shop, secret, readOrder, supplier, se
       let id;
       try { id = JSON.parse(raw).admin_graphql_api_id; } catch { return respond(400); }
       if (typeof id !== 'string' || !/^gid:\/\/shopify\/Order\/\d+$/.test(id)) return respond(400);
-      insert.run(shop, id);
+      insert.run(shop, id, submitPurchase ? 'purchase_pending' : 'pending');
       return respond(200);
     } catch {
       if (!res.headersSent) respond(503);

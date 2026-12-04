@@ -5,6 +5,7 @@ import { applyPilotTracking, trackingJournal } from './tracking-pilot.mjs';
 import { auditCatalog } from './catalog-audit.mjs';
 import { trackingWatcher, trackingWatchStore } from './tracking-watch.mjs';
 import { createPreviewService, openQueue } from './service.mjs';
+import { purchaseJournal, submitPurchase } from './purchase-pilot.mjs';
 
 const {
   SHOPIFY_SHOP: shop, SHOPIFY_APP_SECRET: secret, SHOPIFY_ADMIN_TOKEN: token, SHOPIFY_CLIENT_ID: clientId,
@@ -12,6 +13,7 @@ const {
   MOTOR_STATE_PREVIEW_CARD_LAST4: cardLast4, PREVIEW_DB_PATH: path, PORT = 3000,
   MOTOR_STATE_PREVIEW_ALLOWED_SHIPPING: allowedShipping = '',
   MOTOR_STATE_PREVIEW_AUTO_SHIPPING: autoShipping,
+  MOTOR_STATE_ORDER_SUBMIT_ENABLED: autoSubmit,
   SHOPIFY_TRACKING_WRITE_ENABLED: trackingWriteEnabled,
 } = process.env;
 
@@ -56,7 +58,7 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
   };
   if (command === 'catalog-audit') {
     console.log(JSON.stringify(await auditCatalog(dependencies.catalogPage, process.argv[3]), null, 2));
-  } else if (['preview', 'validate-purchase', 'reconcile', 'tracking', 'apply-tracking'].includes(command)) {
+  } else if (['preview', 'validate-purchase', 'submit-purchase-pilot', 'reconcile', 'tracking', 'apply-tracking'].includes(command)) {
     const id = process.argv[3];
     if (!/^gid:\/\/shopify\/Order\/\d+$/.test(id ?? '')) throw new Error('Pass a Shopify order ID in GraphQL format');
     const { readOrder, readFulfillmentOrder, supplier } = dependencies;
@@ -69,6 +71,18 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
       if (command === 'validate-purchase' && result.status !== 'validated') process.exitCode = 2;
     }
     if (command === 'reconcile') result = await reconcileSupplierOrder(shop, id, supplier);
+    if (command === 'submit-purchase-pilot') {
+      const [flag, ...extra] = process.argv.slice(4);
+      if (flag !== '--confirm' || extra.length) throw new Error('Pass --confirm only for the approved live Shopify order');
+      if (!path) throw new Error('Set PREVIEW_DB_PATH to the persistent SQLite file');
+      const db = openQueue(path);
+      try {
+        result = await submitPurchase({ shop, id, readOrder, supplier, settings, journal: purchaseJournal(db) });
+      } finally {
+        db.close();
+      }
+      if (!['submitted', 'already_submitted'].includes(result.status)) process.exitCode = 2;
+    }
     if (command === 'tracking') result = await previewTracking(shop, id, readFulfillmentOrder, supplier);
     if (command === 'apply-tracking') {
       if (trackingWriteEnabled !== 'true') throw new Error('Tracking writes are disabled');
@@ -89,7 +103,11 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
     if (command) throw new Error('Unknown command');
     if (!path) throw new Error('Set PREVIEW_DB_PATH to the SQLite file');
     const db = openQueue(path);
-    const { server, processNext } = createPreviewService({ db, shop, secret, ...dependencies, settings });
+    const journal = purchaseJournal(db);
+    const allowAutomaticPurchases = autoSubmit === 'true' && journal.hasSubmitted(shop);
+    if (autoSubmit === 'true' && !allowAutomaticPurchases) console.error('Automatic purchases require a recorded pilot purchase');
+    const submit = allowAutomaticPurchases ? id => submitPurchase({ shop, id, ...dependencies, settings, journal }) : undefined;
+    const { server, processNext } = createPreviewService({ db, shop, secret, ...dependencies, settings, submitPurchase: submit });
     const pollTracking = trackingWatcher({ shop, store: trackingWatchStore(db), journal: trackingJournal(db),
       writeEnabled: trackingWriteEnabled === 'true', ...dependencies });
     server.listen(Number(PORT), '0.0.0.0');

@@ -12,6 +12,7 @@ import { previewTracking, reconcileSupplierOrder } from './tracking.mjs';
 import { applyPilotTracking, trackingJournal } from './tracking-pilot.mjs';
 import { auditCatalog } from './catalog-audit.mjs';
 import { trackingWatcher, trackingWatchStore } from './tracking-watch.mjs';
+import { purchaseJournal, submitPurchase } from './purchase-pilot.mjs';
 
 const shop = 'test.myshopify.com';
 const secret = 'test-only-webhook-secret';
@@ -55,7 +56,7 @@ test('checks the full supplier estimate, exact cap, stock, and paid status', asy
   assert.equal(valid.status, 'preview');
   assert.equal(valid.quotedCents, 50_000);
   const over = await previewOrder(shop, order, supplier(500.01), settings);
-  assert.equal(over.reason, 'Supplier estimate exceeds $500');
+  assert.equal(over.reason, 'Supplier estimate exceeds $500 before tax');
   assert.equal(over.requestId, valid.requestId);
   assert.match((await previewOrder(shop, order, supplier(500, 1), settings)).reason, /Insufficient supplier stock/);
   assert.equal((await previewOrder(shop, { ...order, displayFinancialStatus: 'PENDING' }, {}, settings)).status, 'review');
@@ -68,6 +69,21 @@ test('checks the full supplier estimate, exact cap, stock, and paid status', asy
   assert.ok(!Object.hasOwn(pendingSettings, 'quotedCents'));
   const incomplete = { ...supplier(), inquire: async () => ({ HasErrors: false, InvoiceAmount: 400 }) };
   assert.equal((await previewOrder(shop, order, incomplete, settings)).status, 'review');
+});
+
+test('applies the $500 cap before reported sales tax', async () => {
+  const fixture = supplier(525.50);
+  async function withTax(tax) {
+    return previewOrder(shop, order, {
+      ...fixture, async inquire(request) { return { ...await fixture.inquire(request), SalesTaxAmount: tax }; },
+    }, settings);
+  }
+  const atLimit = await withTax(25.50);
+  assert.equal(atLimit.status, 'preview');
+  assert.equal(atLimit.quotedCents, 52_550);
+  assert.equal(atLimit.quotedBeforeTaxCents, 50_000);
+  assert.equal((await withTax(25.49)).status, 'review');
+  assert.equal((await withTax(-1)).status, 'review');
 });
 
 test('chooses the lowest quoted approved shipping service and verifies its invoice estimate', async () => {
@@ -130,6 +146,71 @@ test('validates an under-limit purchase request without creating a supplier orde
     ...api, async validateOrder() { return { HeaderErrors: [], Warnings: [{}] }; },
   }, { ...settings, validatePurchase: true });
   assert.equal(rejected.status, 'review');
+});
+
+test('submits an approved real order once and records ambiguous attempts for reconciliation', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'purchase-pilot-'));
+  const path = join(folder, 'orders.sqlite');
+  let db = openQueue(path);
+  t.after(async () => {
+    db.close();
+    await rm(folder, { recursive: true, force: true });
+  });
+  const fixture = supplier(525);
+  const api = {
+    ...fixture,
+    async inquire(request) { return { ...await fixture.inquire(request), SalesTaxAmount: 25 }; },
+    async validateOrder(request) {
+      return { HeaderErrors: [], Warnings: [], PurchaseOrderNumber: request.PurchaseOrderNumber, IsDropShipment: true,
+        Lines: request.Lines.map(line => ({ ...line, QuantityAvailable: 2 })) };
+    },
+    async findOrders() { return [{ Found: false }]; },
+    submitOrder: clients(shop, async () => 'test-token', 'test-key').supplier.submitOrder,
+  };
+  let requests = 0;
+  let timeout = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.motorstate.com/api/Order');
+    assert.equal(options.method, 'POST');
+    requests++;
+    if (timeout) throw new Error('Simulated timeout after submission');
+    const purchase = JSON.parse(options.body);
+    assert.match(purchase.RequestId, /^[a-f0-9-]{36}$/);
+    assert.equal(purchase.CreditCardLast4, '0000');
+    assert.ok(purchase.Lines.every(line => line.QuantityBackOrder === 0));
+    return Response.json({ ...purchase, IsDropShipment: true, OrderNumber: '123456' });
+  });
+  const run = (id, overrides = {}, supplierApi = api) => submitPurchase({
+    shop, id, supplier: supplierApi, settings, journal: purchaseJournal(db),
+    readOrder: async () => ({ ...order, id, test: false, ...overrides }),
+  });
+  const testOrder = await run(id, { test: true });
+  assert.equal(testOrder.status, 'review');
+  assert.equal(purchaseJournal(db).hasSubmitted(shop), false);
+  const otherSupplier = await run(id, { lineItems: { ...order.lineItems, nodes: [
+    { ...line, product: { handle: 'vicrez-example' } },
+  ] } });
+  assert.equal(otherSupplier.status, 'skipped');
+  const preexisting = await run(id, {}, {
+    ...api, async findOrders(po) { return [{ Found: true, Order: { OrderNumber: '555', PurchaseOrderNumber: po, StatusCode: 1 } }]; },
+  });
+  assert.equal(preexisting.status, 'review');
+  assert.equal(requests, 0);
+  const concurrent = await Promise.all([run(id), run(id)]);
+  const submitted = concurrent.find(result => result.status === 'submitted');
+  assert.equal(submitted.supplierOrderNumber, '123456');
+  assert.equal(submitted.quotedBeforeTaxCents, 50_000);
+  assert.ok(!JSON.stringify(submitted).includes('CreditCardLast4'));
+  assert.equal(requests, 1);
+  db.close();
+  db = openQueue(path);
+  assert.equal(purchaseJournal(db).hasSubmitted(shop), true);
+  assert.equal((await run(id)).status, 'already_submitted');
+  timeout = true;
+  const nextId = 'gid://shopify/Order/102';
+  assert.equal((await run(nextId)).status, 'review');
+  assert.match((await run(nextId)).reason, /previous submission attempt/);
+  assert.equal(requests, 2);
 });
 
 test('quotes the cheapest eligible home-delivery method with the sole saved card', async () => {
@@ -280,6 +361,40 @@ test('authenticates HTTP delivery and deduplicates a Shopify order across restar
       assert.equal(reads, 1);
     }, db);
   } finally { await rm(folder, { recursive: true, force: true }); }
+});
+
+test('automated purchases only process orders queued for submission', async () => {
+  const db = openQueue(':memory:');
+  const insertPreview = db.prepare('INSERT INTO previews (shop, order_id) VALUES (?, ?)');
+  insertPreview.run(shop, id);
+  const paidId = 'gid://shopify/Order/102';
+  const raw = JSON.stringify({ admin_graphql_api_id: paidId });
+  const signature = createHmac('sha256', secret).update(raw).digest('base64');
+  const sent = [];
+  const options = { db, shop, secret, settings, supplier: supplier(), readOrder: async orderId => ({ ...order, id: orderId }) };
+  const { server, processNext } = createPreviewService({ ...options, async submitPurchase(orderId) {
+    sent.push(orderId);
+    return { status: 'submitted' };
+  } });
+  const ready = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await ready;
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/webhooks/orders-paid`, {
+      method: 'POST', body: raw, headers: { 'x-shopify-shop-domain': shop, 'x-shopify-topic': 'orders/paid',
+        'x-shopify-hmac-sha256': signature },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(await processNext(), true);
+    assert.deepEqual(sent, []);
+    assert.equal(await processNext(), true);
+    assert.deepEqual(sent, [paidId]);
+    const states = db.prepare('SELECT state FROM previews ORDER BY rowid').all().map(row => row.state);
+    assert.deepEqual(states, ['preview', 'submitted']);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    db.close();
+  }
 });
 
 test('reconciles the stable purchase order and previews only newly shipped quantities', async () => {
