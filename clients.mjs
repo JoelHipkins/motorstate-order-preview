@@ -138,6 +138,11 @@ export function clients(shop, getShopifyToken, motorStateKey) {
           method: 'POST', headers: motorHeaders, body: JSON.stringify(order),
         });
       },
+      validateOrder(order) {
+        return json('https://api.motorstate.com/api/OrderValidation', {
+          method: 'POST', headers: motorHeaders, body: JSON.stringify(order),
+        });
+      },
       shippingEstimate(order) {
         return json('https://api.motorstate.com/api/ShippingEstimate', {
           method: 'POST', headers: motorHeaders, body: JSON.stringify(order),

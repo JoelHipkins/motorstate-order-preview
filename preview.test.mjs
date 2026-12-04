@@ -91,6 +91,47 @@ test('chooses the lowest quoted approved shipping service and verifies its invoi
   assert.equal(result.quotedCents, 49_000);
 });
 
+test('validates an under-limit purchase request without creating a supplier order', async t => {
+  const fixture = supplier(490);
+  let quoted;
+  let validationCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    validationCalls++;
+    assert.equal(input, 'https://api.motorstate.com/api/OrderValidation');
+    assert.equal(options.method, 'POST');
+    const { RequestId, ...request } = JSON.parse(options.body);
+    assert.notEqual(RequestId, quoted.RequestId);
+    const { RequestId: _, ...expected } = quoted;
+    assert.deepEqual(request, expected);
+    return Response.json({ HeaderErrors: [], Warnings: [], IsDropShipment: true, PurchaseOrderNumber: request.PurchaseOrderNumber,
+      Lines: request.Lines.map(line => ({ ...line, QuantityAvailable: 5 })) });
+  });
+  const api = {
+    ...fixture,
+    validateOrder: clients(shop, async () => 'test-token', 'test-key').supplier.validateOrder,
+    async inquire(request) {
+      quoted = request;
+      return fixture.inquire(request);
+    },
+  };
+  const validated = await previewOrder(shop, { ...order, test: true }, api,
+    { ...settings, validatePurchase: true, allowTestOrder: true });
+  assert.equal(validated.status, 'validated');
+  assert.equal(validated.quotedCents, 49_000);
+  assert.match(validated.reason, /Final charge was not verified/);
+
+  const overBudget = await previewOrder(shop, order, { ...api, ...supplier(500.01) }, { ...settings, validatePurchase: true });
+  assert.equal(overBudget.status, 'review');
+  const unavailable = await previewOrder(shop, order, { ...api, ...supplier(490, 1) }, { ...settings, validatePurchase: true });
+  assert.equal(unavailable.status, 'review');
+  assert.equal(validationCalls, 1);
+
+  const rejected = await previewOrder(shop, order, {
+    ...api, async validateOrder() { return { HeaderErrors: [], Warnings: [{}] }; },
+  }, { ...settings, validatePurchase: true });
+  assert.equal(rejected.status, 'review');
+});
+
 test('quotes the cheapest eligible home-delivery method with the sole saved card', async () => {
   const card = { Code: 'CREDITCARD', CreditCardLast4: '0000' };
   const account = {

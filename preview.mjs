@@ -9,6 +9,18 @@ function cents(value) {
     ? Math.round(value * 100) : null;
 }
 
+function confirmsRequestedLines(supplierLines, lines) {
+  if (!Array.isArray(supplierLines) || supplierLines.length !== lines.length) return false;
+  return lines.every(({ sku, quantity }) => {
+    const matches = supplierLines.filter(line => skuKey(line?.PartNumber) === sku);
+    if (matches.length !== 1) return false;
+    const [line] = matches;
+    // Motor State omits QuantityBackOrder when it is zero.
+    return line.QuantityShip === quantity && (line.QuantityBackOrder === undefined || line.QuantityBackOrder === 0) &&
+      Number.isInteger(line.QuantityAvailable) && line.QuantityAvailable >= quantity && !line.Errors?.length;
+  });
+}
+
 export async function previewOrder(shop, order, supplier, settings = {}) {
   const reference = orderReference(shop, order?.id);
   const review = reason => ({ ...reference, status: 'review', reason });
@@ -104,30 +116,36 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
     eligible.sort((a, b) => a.total - b.total || a.code.localeCompare(b.code));
     shippingMethod = eligible[0].code;
   }
-  const quote = await supplier.inquire({ ...request, RequestId: randomUUID(), ShippingMethodCode: shippingMethod });
+  const purchase = { ...request, ShippingMethodCode: shippingMethod };
+  const quote = await supplier.inquire({ ...purchase, RequestId: randomUUID() });
   const total = cents(quote?.InvoiceAmount);
   const result = { ...preview, shippingMethod, quotedCents: total,
     shippingCents: cents(quote?.ShippingRate), dropShipmentFeeCents: cents(quote?.DropShipmentFees) };
-  const quotedLines = Array.isArray(quote?.Lines) ? quote.Lines : [];
-  const checked = quotedLines.length === lines.length && lines.every(({ sku, quantity }) => {
-    const matches = quotedLines.filter(line => skuKey(line.PartNumber) === sku);
-    const line = matches[0];
-    // Motor State omits QuantityBackOrder when it is zero.
-    return matches.length === 1 && line.QuantityShip === quantity &&
-      (line.QuantityBackOrder === undefined || line.QuantityBackOrder === 0) &&
-      Number.isInteger(line.QuantityAvailable) && line.QuantityAvailable >= quantity && !line.Errors?.length;
-  });
   // A valid live inquiry can omit HasErrors; it still returns explicit empty error and warning lists.
   const clear = quote?.HasErrors === false || (quote?.HasErrors === undefined &&
     Array.isArray(quote?.HeaderErrors) && Array.isArray(quote?.Warnings));
   if (!clear || quote.Held || quote.Warnings?.length || quote.HeaderErrors?.length ||
-      quote.IsDropShipment !== true || quote.ShippingMethodCode !== shippingMethod || !checked || total === null ||
+      quote.IsDropShipment !== true || quote.ShippingMethodCode !== shippingMethod ||
+      !confirmsRequestedLines(quote.Lines, lines) || total === null ||
       (total === 0 && merchandiseCents > 0)) {
     return { ...result, status: 'review', reason: 'Supplier inquiry did not confirm the complete requested shipment and total' };
   }
-  return quote.InvoiceAmount > MAX_CENTS / 100
-    ? { ...result, status: 'review', reason: 'Supplier estimate exceeds $500' }
-    : { ...result, status: 'preview', reason: 'Estimate is within $500. Final charge was not verified.' };
+  if (quote.InvoiceAmount > MAX_CENTS / 100) return { ...result, status: 'review', reason: 'Supplier estimate exceeds $500' };
+  if (settings.validatePurchase !== true) {
+    return { ...result, status: 'preview', reason: 'Estimate is within $500. Final charge was not verified.' };
+  }
+  const validation = await supplier.validateOrder({ ...purchase, RequestId: randomUUID() });
+  const headerErrors = validation?.HeaderErrors;
+  const warnings = validation?.Warnings;
+  const validationClear = Array.isArray(headerErrors) && headerErrors.length === 0 &&
+    Array.isArray(warnings) && warnings.length === 0 &&
+    (validation.HasErrors === undefined || validation.HasErrors === false) && !validation.Held &&
+    !validation.OrderNumber && validation.PurchaseOrderNumber === purchase.PurchaseOrderNumber &&
+    validation.IsDropShipment === true && confirmsRequestedLines(validation.Lines, lines);
+  if (!validationClear || validation.InvoiceAmount > MAX_CENTS / 100) {
+    return { ...result, status: 'review', reason: 'Motor State validation came back with an issue or an unconfirmed response' };
+  }
+  return { ...result, status: 'validated', reason: 'Motor State validated the order request. Final charge was not verified.' };
 }
 
 export function orderReference(shop, id) {

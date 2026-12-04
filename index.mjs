@@ -56,16 +56,17 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
   };
   if (command === 'catalog-audit') {
     console.log(JSON.stringify(await auditCatalog(dependencies.catalogPage, process.argv[3]), null, 2));
-  } else if (['preview', 'reconcile', 'tracking', 'apply-tracking'].includes(command)) {
+  } else if (['preview', 'validate-purchase', 'reconcile', 'tracking', 'apply-tracking'].includes(command)) {
     const id = process.argv[3];
     if (!/^gid:\/\/shopify\/Order\/\d+$/.test(id ?? '')) throw new Error('Pass a Shopify order ID in GraphQL format');
     const { readOrder, readFulfillmentOrder, supplier } = dependencies;
     let result;
-    if (command === 'preview') {
+    if (command === 'preview' || command === 'validate-purchase') {
       const [flag, ...extra] = process.argv.slice(4);
       if (extra.length || (flag && flag !== '--allow-test')) throw new Error('Invalid preview arguments');
-      const previewSettings = { ...settings, allowTestOrder: flag === '--allow-test' };
+      const previewSettings = { ...settings, allowTestOrder: flag === '--allow-test', validatePurchase: command === 'validate-purchase' };
       result = await previewOrder(shop, await readOrder(id), supplier, previewSettings);
+      if (command === 'validate-purchase' && result.status !== 'validated') process.exitCode = 2;
     }
     if (command === 'reconcile') result = await reconcileSupplierOrder(shop, id, supplier);
     if (command === 'tracking') result = await previewTracking(shop, id, readFulfillmentOrder, supplier);

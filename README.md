@@ -20,6 +20,8 @@ Use `node index.mjs list` with `PREVIEW_DB_PATH` set to inspect the latest resul
 
 The paid-order webhook queues previews. A preview within $500 reflects the supplier estimate. Before allowing purchases, confirm with Motor State whether it can enforce a $500 maximum on the final charge, including shipping, taxes, and additional fees. The documented purchase request has no maximum-total field.
 
+`node index.mjs validate-purchase gid://shopify/Order/123 --allow-test` checks one test order and sends the selected request to Motor State's `OrderValidation` endpoint. Omit `--allow-test` to validate a regular order. The command checks stock, shipping, and the $500 estimate before asking Motor State to validate the purchase request. A `validated` result confirms only that the request passed validation. The supplier documentation notes that certain taxes are calculated at submission and some fees are excluded from the estimate. This command does not create a purchase.
+
 ### Controlled shipment pilot
 
 The pilot records one explicitly chosen shipment through Shopify's `fulfillmentCreate` mutation. Use a test order with an approved shipment, the applicable Shopify fulfillment write scope, and a persistent `PREVIEW_DB_PATH`. Repeat the read-only `tracking` command first and verify the carrier against the supplier's shipment details. The write command requires `SHOPIFY_TRACKING_WRITE_ENABLED=true` in its process environment. Keep this variable unset in the Render web service.
