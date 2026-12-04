@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const MAX_CENTS = 50_000;
 const skuKey = sku => String(sku ?? '').trim().toUpperCase();
@@ -62,11 +62,14 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
   }
   const request = {
     PurchaseOrderNumber: reference.purchaseOrderNumber,
-    RequestId: reference.requestId,
+    // Use a fresh ID for each quote. Keep the stable order reference separate for reconciliation.
+    RequestId: randomUUID(),
     PaymentMethodCode: 'CREDITCARD',
     CreditCardLast4: settings.cardLast4,
     Lines: lines.map(({ sku, quantity }, i) => ({ LineNumber: i + 1, PartNumber: sku, QuantityShip: quantity, QuantityBackOrder: 0 })),
-    DropShipAddress: { Name: address.name, Line1: address.address1, Line2: address.address2, City: address.city, State: address.provinceCode, PostalCode: address.zip, Country: 'US', Phone: address.phone },
+    DropShipAddress: { Name: address.name, Line1: address.address1, City: address.city, State: address.provinceCode,
+      PostalCode: address.zip, Country: 'US', ...(address.address2?.trim() && { Line2: address.address2 }),
+      ...(address.phone?.trim() && { Phone: address.phone }) },
   };
   let shippingMethod = settings.shippingMethod;
   if (!shippingMethod) {
@@ -84,7 +87,7 @@ export async function previewOrder(shop, order, supplier, settings = {}) {
     eligible.sort((a, b) => a.total - b.total || a.code.localeCompare(b.code));
     shippingMethod = eligible[0].code;
   }
-  const quote = await supplier.inquire({ ...request, ShippingMethodCode: shippingMethod });
+  const quote = await supplier.inquire({ ...request, RequestId: randomUUID(), ShippingMethodCode: shippingMethod });
   const total = cents(quote?.InvoiceAmount);
   const result = { ...preview, shippingMethod, quotedCents: total,
     shippingCents: cents(quote?.ShippingRate), dropShipmentFeeCents: cents(quote?.DropShipmentFees) };

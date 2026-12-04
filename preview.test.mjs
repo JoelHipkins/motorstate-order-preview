@@ -92,7 +92,13 @@ test('chooses the lowest quoted approved shipping service and verifies its invoi
 });
 
 test('accepts the live Motor State shape when false and zero fields are omitted', async () => {
-  const api = { ...supplier(), async inquire({ ShippingMethodCode, Lines }) {
+  let requestId;
+  const api = { ...supplier(), async inquire({ ShippingMethodCode, Lines, RequestId, DropShipAddress }) {
+    assert.match(RequestId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+    assert.notEqual(RequestId, requestId);
+    requestId = RequestId;
+    assert.ok(!Object.hasOwn(DropShipAddress, 'Line2'));
+    assert.ok(!Object.hasOwn(DropShipAddress, 'Phone'));
     return { IsDropShipment: true, ShippingMethodCode, InvoiceAmount: 439.151607,
       ShippingRate: 19.94, DropShipmentFees: 1.75, HeaderErrors: [], Warnings: [],
       Lines: Lines.map(({ PartNumber, QuantityShip }) => ({ PartNumber, QuantityShip, QuantityAvailable: 12 })) };
