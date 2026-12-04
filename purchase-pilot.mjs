@@ -11,20 +11,23 @@ export function purchaseJournal(db) {
   const find = db.prepare('SELECT state, supplier_order_number FROM purchase_attempts WHERE shop = ? AND order_id = ?');
   const submitted = db.prepare("SELECT 1 FROM purchase_attempts WHERE shop = ? AND state = 'submitted' LIMIT 1");
   const claim = db.prepare(`INSERT OR IGNORE INTO purchase_attempts (shop, order_id, request_id, state)
-    VALUES (?, ?, ?, 'pending')`);
+    SELECT ?, ?, ?, 'pending'
+    WHERE ? = 0
+      OR NOT EXISTS (SELECT 1 FROM purchase_attempts WHERE shop = ?)
+      OR EXISTS (SELECT 1 FROM purchase_attempts WHERE shop = ? AND state = 'submitted')`);
   const finish = db.prepare(`UPDATE purchase_attempts SET state = ?, supplier_order_number = ?
     WHERE shop = ? AND order_id = ? AND state = 'pending'`);
   return {
     find: (shop, id) => find.get(shop, id),
     hasSubmitted: shop => !!submitted.get(shop),
-    claim: (shop, id, requestId) => claim.run(shop, id, requestId).changes === 1,
+    claim: (shop, id, requestId, automatic) => claim.run(shop, id, requestId, Number(automatic), shop, shop).changes === 1,
     finish(shop, id, state, supplierOrderNumber = null) {
       if (finish.run(state, supplierOrderNumber, shop, id).changes !== 1) throw new Error('Could not save purchase attempt result');
     },
   };
 }
 
-export async function submitPurchase({ shop, id, readOrder, supplier, settings, journal }) {
+export async function submitPurchase({ shop, id, readOrder, supplier, settings, journal, automatic = false }) {
   const { purchaseOrderNumber } = orderReference(shop, id);
   const review = reason => ({ status: 'review', purchaseOrderNumber, reason });
   const previous = journal.find(shop, id);
@@ -44,7 +47,10 @@ export async function submitPurchase({ shop, id, readOrder, supplier, settings, 
 
   // Record the attempt before contacting the supplier. Timeouts and crashes require reconciliation.
   const requestId = randomUUID();
-  if (!journal.claim(shop, id, requestId)) return review('Another submission attempt already exists');
+  if (!journal.claim(shop, id, requestId, automatic)) {
+    return review(journal.find(shop, id) ? 'Another submission attempt already exists' :
+      'Automatic purchasing is paused until the first supplier submission is confirmed');
+  }
   let reply;
   try {
     reply = await supplier.submitOrder({ ...purchase, RequestId: requestId });

@@ -213,6 +213,24 @@ test('submits an approved real order once and records ambiguous attempts for rec
   assert.equal(requests, 2);
 });
 
+test('an unconfirmed first purchase stops further automatic submissions', () => {
+  const db = openQueue(':memory:');
+  try {
+    const journal = purchaseJournal(db);
+    const second = 'gid://shopify/Order/102';
+    const third = 'gid://shopify/Order/103';
+    assert.equal(journal.claim(shop, id, 'first', true), true);
+    assert.equal(journal.claim(shop, second, 'second', true), false);
+    journal.finish(shop, id, 'review');
+    assert.equal(journal.claim(shop, second, 'second', true), false);
+    assert.equal(journal.claim(shop, second, 'manual', false), true);
+    journal.finish(shop, second, 'submitted', '1002');
+    assert.equal(journal.claim(shop, third, 'third', true), true);
+  } finally {
+    db.close();
+  }
+});
+
 test('quotes the cheapest eligible home-delivery method with the sole saved card', async () => {
   const card = { Code: 'CREDITCARD', CreditCardLast4: '0000' };
   const account = {

@@ -24,7 +24,7 @@ The paid-order webhook queues previews. The $500 threshold applies to Motor Stat
 
 `node index.mjs submit-purchase-pilot gid://shopify/Order/123 --confirm` submits one approved, paid, non-test Shopify order using the saved Motor State card. Run it with the service's persistent SQLite path. It refreshes the quote and validates the request, checks for a matching supplier PO, and records the attempt before submitting. If the attempt times out or the response is unclear, use `reconcile` and inspect the supplier record. A second run returns the recorded order or sends the attempt to review.
 
-After verifying the pilot, set `MOTOR_STATE_ORDER_SUBMIT_ENABLED=true` in the Render environment to process purchases for new paid orders. The service checks for a recorded successful pilot before enabling submission. Orders already queued as previews continue through the preview path. If the setting is removed, queued purchases are processed as previews. Test orders, Vicrez-only orders, and mixed-supplier orders are excluded from automatic purchases.
+Set `MOTOR_STATE_ORDER_SUBMIT_ENABLED=true` in the Render environment to process purchases for new paid-order events. When no purchase has been attempted, the first eligible order serves as the pilot. Only one supplier submission can be attempted until a successful order is recorded. If its outcome is unclear, check the PO before manually proceeding. Orders already queued as previews continue through the preview path. If the setting is removed, queued purchases are processed as previews. Test orders, Vicrez-only orders, and mixed-supplier orders are excluded from automatic purchases.
 
 ### Controlled shipment pilot
 

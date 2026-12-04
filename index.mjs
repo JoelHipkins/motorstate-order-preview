@@ -104,9 +104,12 @@ if (['list', 'tracking-attempts', 'tracking-watches', 'watch-tracking'].includes
     if (!path) throw new Error('Set PREVIEW_DB_PATH to the SQLite file');
     const db = openQueue(path);
     const journal = purchaseJournal(db);
-    const allowAutomaticPurchases = autoSubmit === 'true' && journal.hasSubmitted(shop);
-    if (autoSubmit === 'true' && !allowAutomaticPurchases) console.error('Automatic purchases require a recorded pilot purchase');
-    const submit = allowAutomaticPurchases ? id => submitPurchase({ shop, id, ...dependencies, settings, journal }) : undefined;
+    const submit = autoSubmit === 'true'
+      ? id => submitPurchase({ shop, id, ...dependencies, settings, journal, automatic: true })
+      : undefined;
+    if (submit) console.log(journal.hasSubmitted(shop)
+      ? 'Automatic Motor State purchasing enabled'
+      : 'Automatic Motor State purchasing enabled for the first eligible order');
     const { server, processNext } = createPreviewService({ db, shop, secret, ...dependencies, settings, submitPurchase: submit });
     const pollTracking = trackingWatcher({ shop, store: trackingWatchStore(db), journal: trackingJournal(db),
       writeEnabled: trackingWriteEnabled === 'true', ...dependencies });
